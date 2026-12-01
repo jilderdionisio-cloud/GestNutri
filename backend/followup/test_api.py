@@ -226,6 +226,21 @@ class FollowupApiTests(TestCase):
         self.assertEqual([item['id'] for item in listed], expected_ids)
         self.assertEqual({item['kind'] for item in listed}, {'note', 'preference', 'restriction'})
 
+    def test_notes_belong_to_the_patient_without_a_consultation(self):
+        endpoint = f'/api/v1/patients/{self.patient.id}/notes/'
+        response = self.client.post(endpoint, {'kind': 'preference', 'text': 'Le gusta el pescado'}, format='json')
+        self.assertEqual(response.status_code, 201)
+        self.assertIsNone(response.json()['consultation'])
+        self.assertEqual(response.json()['patient'], str(self.patient.id))
+        consultation = self.consultation()
+        self.client.post(f"/api/v1/consultations/{consultation['id']}/notes/", {'kind': 'note', 'text': 'Antigua'}, format='json')
+        listed = self.client.get(endpoint).json()['results']
+        self.assertEqual([item['text'] for item in listed], ['Le gusta el pescado', 'Antigua'])
+        self.assertTrue(AuditEvent.objects.filter(patient=self.patient, event='note.create').exists())
+        other = f'/api/v1/patients/{self.other_patient.id}/notes/'
+        self.assertEqual(self.client.get(other).status_code, 404)
+        self.assertEqual(self.client.post(other, {'kind': 'note', 'text': 'X'}, format='json').status_code, 404)
+
     def test_invalid_data_is_defensive_for_corrupt_persisted_weight(self):
         current = SimpleNamespace(id=self.patient.id, patient=self.patient,
                                   measurement=SimpleNamespace(weight_kg=Decimal('NaN')))
@@ -329,3 +344,83 @@ class ConsultationListIncludesMeasurementTests(TestCase):
         self.assertEqual(rows[ids[0]]['measurement']['weight_kg'], '68.50')
         self.assertEqual(rows[ids[0]]['measurement']['bmi'], '25.2')
         self.assertIsNone(rows[ids[1]]['measurement'])
+
+
+class MeasurementListAndEditTests(TestCase):
+    """Lista de todas las mediciones con la fecha de su consulta y edición de una medición."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.owner = get_user_model().objects.create_user(username='lista')
+        cls.other = get_user_model().objects.create_user(username='lista-otra')
+        cls.patient = Patient.objects.create(owner=cls.owner, first_name='Lista', last_name='Ficticia', phone='+12025550128')
+
+    def setUp(self):
+        self.client = APIClient(); self.client.force_authenticate(self.owner)
+
+    def consultation(self, days):
+        return self.client.post(f'/api/v1/patients/{self.patient.id}/consultations/', {'occurred_at': (timezone.now() - timedelta(days=days)).isoformat()}, format='json').json()
+
+    def measure(self, consultation, **values):
+        return self.client.post(f"/api/v1/consultations/{consultation['id']}/measurements/", values, format='json').json()
+
+    def test_list_returns_every_measurement_with_its_consultation_date(self):
+        old, new, empty = self.consultation(10), self.consultation(2), self.consultation(1)
+        self.measure(old, weight_kg='72.00'); self.measure(new, weight_kg='70.00', height_cm='170.0')
+        rows = self.client.get(f'/api/v1/patients/{self.patient.id}/measurements/').json()['results']
+        self.assertEqual([row['consultation'] for row in rows], [new['id'], old['id']])
+        self.assertEqual(rows[0]['consultation_occurred_at'][:16], new['occurred_at'][:16])
+        self.assertEqual(rows[0]['bmi'], '24.2')
+
+    def test_owner_can_edit_and_clear_optional_measures(self):
+        measurement = self.measure(self.consultation(3), weight_kg='70.00', height_cm='170.0', waist_cm='90.0')
+        url = f"/api/v1/measurements/{measurement['id']}/"
+        response = self.client.patch(url, {'weight_kg': '69.50', 'waist_cm': None, 'body_fat_pct': '25.0'}, format='json')
+        self.assertEqual(response.status_code, 200, response.content)
+        data = response.json()
+        self.assertEqual((data['weight_kg'], data['height_cm'], data['waist_cm'], data['body_fat_pct'], data['bmi']), ('69.50', '170.0', None, '25.0', '24.0'))
+        self.assertTrue(AuditEvent.objects.filter(event='measurement.update').exists())
+
+    def test_edit_validates_ranges_and_unknown_fields(self):
+        measurement = self.measure(self.consultation(3), weight_kg='70.00')
+        url = f"/api/v1/measurements/{measurement['id']}/"
+        self.assertEqual(self.client.patch(url, {'weight_kg': '1000'}, format='json').json(), {'weight_kg': ['El peso debe estar entre 1 y 400 kg.']})
+        self.assertEqual(self.client.patch(url, {'height_cm': '20'}, format='json').json(), {'height_cm': ['La talla debe estar entre 40 y 250 cm.']})
+        self.assertEqual(self.client.patch(url, {'consultation': 'x'}, format='json').status_code, 400)
+
+    def test_other_account_cannot_list_or_edit(self):
+        measurement = self.measure(self.consultation(3), weight_kg='70.00')
+        other = APIClient(); other.force_authenticate(self.other)
+        self.assertEqual(other.get(f'/api/v1/patients/{self.patient.id}/measurements/').status_code, 404)
+        self.assertEqual(other.patch(f"/api/v1/measurements/{measurement['id']}/", {'weight_kg': '60.00'}, format='json').status_code, 404)
+
+
+class DocumentCategoryTests(TestCase):
+    """Documentos del paciente con tipo (análisis de sangre, datos clínicos u otro con nombre propio)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.owner = get_user_model().objects.create_user(username='docs')
+        cls.patient = Patient.objects.create(owner=cls.owner, first_name='Docs', last_name='Ficticia', phone='+12025550129')
+
+    def setUp(self):
+        self.client = APIClient(); self.client.force_authenticate(self.owner)
+        self.url = f'/api/v1/patients/{self.patient.id}/documents/'
+
+    def upload(self, name='ficticio.pdf', **data):
+        return self.client.post(self.url, {'file': SimpleUploadedFile(name, b'%PDF-1.4 ficticio', content_type='application/pdf'), **data}, format='multipart')
+
+    def test_category_and_custom_title_are_saved_and_listed_newest_first(self):
+        with tempfile.TemporaryDirectory() as media_root, override_settings(MEDIA_ROOT=media_root):
+            self.assertEqual(self.upload(category='blood_test').status_code, 201)
+            self.assertEqual(self.upload(category='other', title='Perfil tiroideo').status_code, 201)
+            rows = self.client.get(self.url).json()
+        self.assertEqual([(row['category'], row['title']) for row in rows], [('other', 'Perfil tiroideo'), ('blood_test', '')])
+        self.assertEqual(rows[1]['category_label'], 'Análisis de sangre')
+
+    def test_invalid_category_is_rejected_and_missing_title_falls_back_to_file_name(self):
+        with tempfile.TemporaryDirectory() as media_root, override_settings(MEDIA_ROOT=media_root):
+            self.assertEqual(self.upload(category='desconocido').json(), {'category': ['Elige un tipo de documento válido.']})
+            self.assertEqual(self.upload(name='ecografia.pdf').status_code, 201)
+            row = self.client.get(self.url).json()[0]
+        self.assertEqual((row['category'], row['title']), ('other', 'ecografia'))

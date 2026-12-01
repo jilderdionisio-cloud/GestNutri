@@ -56,10 +56,11 @@ class MeasurementSerializer(serializers.ModelSerializer):
         if isinstance(data, Mapping):
             extra = set(data) - {'weight_kg', *OPTIONAL_MEASURES}
             if extra: raise serializers.ValidationError({key: ['Campo desconocido.'] for key in extra})
-            if not isinstance(data.get('weight_kg'), str):
-                raise serializers.ValidationError({'weight_kg': ['Escribe el peso con números, por ejemplo 68.5.']})
-            if not re.fullmatch(r'-?[0-9]+(?:\.[0-9]{1,2})?', data['weight_kg']):
-                raise serializers.ValidationError({'weight_kg': ['Escribe el peso con números, por ejemplo 68.5.']})
+            if not (self.partial and 'weight_kg' not in data):
+                if not isinstance(data.get('weight_kg'), str):
+                    raise serializers.ValidationError({'weight_kg': ['Escribe el peso con números, por ejemplo 68.5.']})
+                if not re.fullmatch(r'-?[0-9]+(?:\.[0-9]{1,2})?', data['weight_kg']):
+                    raise serializers.ValidationError({'weight_kg': ['Escribe el peso con números, por ejemplo 68.5.']})
             errors = {}
             for key, message in OPTIONAL_MEASURES.items():
                 value = data.get(key)
@@ -97,11 +98,19 @@ class ManualNoteSerializer(serializers.ModelSerializer):
         return super().to_internal_value(data)
     class Meta:
         model = ManualNote
-        fields = ['id', 'consultation', 'kind', 'text', 'created_at', 'updated_at']
-        read_only_fields = ['id', 'consultation', 'created_at', 'updated_at']
+        fields = ['id', 'patient', 'consultation', 'kind', 'text', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'patient', 'consultation', 'created_at', 'updated_at']
 
     def validate_text(self, value):
         value = value.strip()
         if not value:
             raise serializers.ValidationError('No puede estar vacío.')
         return value
+
+
+class PatientMeasurementSerializer(MeasurementSerializer):
+    """Medición con la fecha de su consulta, para listar todas las mediciones del paciente."""
+    consultation_occurred_at = serializers.DateTimeField(source='consultation.occurred_at', read_only=True)
+
+    class Meta(MeasurementSerializer.Meta):
+        fields = MeasurementSerializer.Meta.fields + ['consultation_occurred_at']

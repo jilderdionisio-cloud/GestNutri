@@ -4,6 +4,8 @@ from . import views
 urlpatterns = [
     path('patients/<uuid:patient_id>/consultations/', views.consultations),
     path('patients/<uuid:patient_id>/history/', views.history),
+    path('patients/<uuid:patient_id>/measurements/', views.patient_measurements),
+    path('patients/<uuid:patient_id>/notes/', views.patient_notes),
     path('consultations/<uuid:consultation_id>/measurements/', views.measurements),
     path('consultations/<uuid:consultation_id>/notes/', views.notes),
     path('consultations/<uuid:consultation_id>/evolution/', views.evolution),

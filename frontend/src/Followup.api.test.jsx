@@ -56,11 +56,14 @@ describe('seguimiento conectado a API', () => {
     const user = userEvent.setup(); const created = { id: 'consultation-new', occurred_at: '2026-10-02T12:00:00Z' };
     api.createConsultation.mockResolvedValue(created); render(<Followup patient={patient} onBack={() => {}} />);
     await user.click(screen.getByRole('button', { name: 'Consultas', exact: true }));
+    await user.click(screen.getByRole('button', { name: 'Registrar consulta' }));
     fireEvent.change(screen.getByLabelText('Fecha y hora de la consulta'), { target: { value: '2026-10-02T06:00' } });
     await user.click(screen.getByRole('button', { name: 'Guardar consulta' }));
     await waitFor(() => expect(api.createConsultation).toHaveBeenCalledOnce());
-    expect(await screen.findByText('Registro guardado correctamente.')).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: 'Mediciones', exact: true }));
-    expect(screen.getByLabelText('Consulta').value).toBe(created.id);
+    // Al registrar la consulta se abre Mediciones con esa consulta elegida y el foco en el peso.
+    expect(await screen.findByText('Consulta registrada. Ahora registra sus mediciones.')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Mediciones', exact: true })).toBeTruthy();
+    expect(screen.getByLabelText('Fecha de la consulta').value).toBe(created.id);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Peso en kilogramos')));
   });
 });

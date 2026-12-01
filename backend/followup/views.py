@@ -1,4 +1,5 @@
 from decimal import Decimal
+from pathlib import Path
 from uuid import UUID
 from django.db import IntegrityError, transaction
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -13,7 +14,7 @@ from .models import MEASURE_RANGES, AuditEvent, Consultation, Document, Measurem
 
 RANGE_CONSTRAINTS = {'height_cm': 'followup_height_valid_range', 'waist_cm': 'followup_waist_valid_range',
                      'body_fat_pct': 'followup_body_fat_valid_range'}
-from .serializers import ConsultationSerializer, MeasurementSerializer, ManualNoteSerializer
+from .serializers import ConsultationSerializer, MeasurementSerializer, ManualNoteSerializer, PatientMeasurementSerializer
 from patients.models import Patient
 
 
@@ -120,16 +121,28 @@ def measurements(request, consultation_id):
 def notes(request, consultation_id):
     consultation = consultation_for(request.user, consultation_id)
     if not consultation: return Response(status=404)
+    return notes_response(request, consultation.patient, consultation.notes.all(), consultation)
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+def patient_notes(request, patient_id):
+    patient = patient_for(request.user, patient_id)
+    if not patient: return Response(status=404)
+    return notes_response(request, patient, ManualNote.objects.filter(patient=patient), None)
+
+
+def notes_response(request, patient, queryset, consultation):
     if request.method == 'POST' and not json_only(request): return Response(status=415)
-    if request.method == 'GET': return paged(request, consultation.notes.all(), ManualNoteSerializer)
+    if request.method == 'GET': return paged(request, queryset, ManualNoteSerializer)
     serializer = ManualNoteSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     try:
         with transaction.atomic():
-            item = serializer.save(consultation=consultation)
+            item = serializer.save(patient=patient, consultation=consultation)
     except (IntegrityError, DjangoValidationError):
         return Response({'non_field_errors': ['No se pudo guardar la nota.']}, status=400)
-    audit(request, consultation.patient, 'note.create')
+    audit(request, patient, 'note.create')
     return Response(ManualNoteSerializer(item).data, status=201)
 
 
@@ -153,16 +166,49 @@ def consultation_detail(request, consultation_id):
     item = consultation_for(request.user, consultation_id)
     return Response(ConsultationSerializer(item).data) if item else Response(status=404)
 
-@api_view(['GET'])
+def range_error_response(exc):
+    cause = getattr(exc, '__cause__', None)
+    constraint = getattr(getattr(cause, 'diag', None), 'constraint_name', '') or ''
+    message = str(cause or exc).lower()
+    if constraint == 'followup_weight_valid_range' or 'followup_weight_valid_range' in message:
+        return Response({'weight_kg': ['El peso debe estar entre 1 y 400 kg.']}, status=400)
+    for field, name in RANGE_CONSTRAINTS.items():
+        if constraint == name or name in message:
+            return Response({field: [MEASURE_RANGES[field][2]]}, status=400)
+    return Response({'non_field_errors': ['No se pudo guardar la medición.']}, status=400)
+
+
+@api_view(['GET', 'PATCH'])
 @permission_classes([IsAuthenticated])
 def measurement_detail(request, measurement_id):
     item = Measurement.objects.select_related('consultation__patient').filter(id=measurement_id, consultation__patient__owner=request.user).first()
-    return Response(MeasurementSerializer(item).data) if item else Response(status=404)
+    if not item: return Response(status=404)
+    if request.method == 'GET': return Response(PatientMeasurementSerializer(item).data)
+    if not json_only(request): return Response(status=415)
+    serializer = PatientMeasurementSerializer(item, data=request.data, partial=True)
+    serializer.is_valid(raise_exception=True)
+    try:
+        with transaction.atomic(): item = serializer.save()
+    except IntegrityError as exc:
+        return range_error_response(exc)
+    audit(request, item.consultation.patient, 'measurement.update')
+    return Response(PatientMeasurementSerializer(item).data)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def patient_measurements(request, patient_id):
+    """Todas las mediciones del paciente, de la consulta más reciente a la más antigua."""
+    patient = patient_for(request.user, patient_id)
+    if not patient: return Response(status=404)
+    rows = (Measurement.objects.filter(consultation__patient=patient).select_related('consultation')
+            .order_by('-consultation__occurred_at', '-consultation__created_at', '-id'))
+    return paged(request, rows, PatientMeasurementSerializer)
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def note_detail(request, note_id):
-    item = ManualNote.objects.select_related('consultation__patient').filter(id=note_id, consultation__patient__owner=request.user).first()
+    item = ManualNote.objects.select_related('patient').filter(id=note_id, patient__owner=request.user).first()
     return Response(ManualNoteSerializer(item).data) if item else Response(status=404)
 
 @api_view(['GET'])
@@ -188,10 +234,18 @@ def documents(request, patient_id):
     patient = patient_for(request.user, patient_id)
     if not patient: return Response(status=404)
     if request.method == 'GET':
-        values = [{'id': str(item.id), 'consultation': str(item.consultation_id) if item.consultation_id else None, 'original_name': item.original_name, 'content_type': item.content_type, 'size_bytes': item.size_bytes, 'uploaded_at': item.uploaded_at} for item in Document.objects.filter(patient=patient)]
+        values = [{'id': str(item.id), 'consultation': str(item.consultation_id) if item.consultation_id else None, 'category': item.category, 'category_label': item.get_category_display(), 'title': item.title, 'original_name': item.original_name, 'content_type': item.content_type, 'size_bytes': item.size_bytes, 'uploaded_at': item.uploaded_at} for item in Document.objects.filter(patient=patient).order_by('-uploaded_at')]
         return Response(values)
+    category = str(request.data.get('category') or Document.Category.OTHER)
+    title = str(request.data.get('title') or '').strip()
+    found = {}
+    if category not in Document.Category.values: found['category'] = ['Elige un tipo de documento válido.']
+    if len(title) > 120: found['title'] = ['Usa como máximo 120 caracteres.']
     uploaded = request.FILES.get('file')
-    if not uploaded: return Response({'file': ['Completa este campo.']}, status=400)
+    if not uploaded: found['file'] = ['Completa este campo.']
+    if found: return Response(found, status=400)
+    if category == Document.Category.OTHER and not title:
+        title = (Path(uploaded.name).stem or uploaded.name)[:120]
     if not valid_document_signature(uploaded):
         return Response({'file': ['Sube un archivo PDF, PNG o JPG.']}, status=400)
     consultation_id = request.data.get('consultation')
@@ -202,7 +256,7 @@ def documents(request, patient_id):
             return Response({'consultation': ['UUID inválido.']}, status=400)
     consultation = consultation_for(request.user, consultation_id) if consultation_id else None
     if consultation_id and (not consultation or consultation.patient_id != patient.id): return Response({'consultation': ['Consulta inválida.']}, status=400)
-    item = Document(patient=patient, consultation=consultation, file=uploaded, original_name=uploaded.name, content_type=uploaded.content_type or '', size_bytes=uploaded.size)
+    item = Document(patient=patient, consultation=consultation, category=category, title=title, file=uploaded, original_name=uploaded.name, content_type=uploaded.content_type or '', size_bytes=uploaded.size)
     try:
         item.full_clean()
         with transaction.atomic():

@@ -8,6 +8,7 @@ async function login(page, credentials) {
   await page.getByLabel('Usuario').fill(credentials.username);
   await page.getByLabel('Contraseña').fill(credentials.password);
   await page.getByRole('button', { name: 'Iniciar sesión' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Comenzar' }).click();
   await expect(page.getByRole('heading', { name: 'Pacientes', exact: true })).toBeVisible();
 }
 

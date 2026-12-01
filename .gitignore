@@ -21,3 +21,8 @@ dist/
 .coverage
 coverage/
 .DS_Store
+
+# Datos privados y logs locales
+backend/private-media/
+*.log
+.local-*.ps1
