@@ -9,7 +9,10 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from django.http import FileResponse
 from rest_framework.pagination import PageNumberPagination
-from .models import AuditEvent, Consultation, Document, Measurement, ManualNote
+from .models import MEASURE_RANGES, AuditEvent, Consultation, Document, Measurement, ManualNote
+
+RANGE_CONSTRAINTS = {'height_cm': 'followup_height_valid_range', 'waist_cm': 'followup_waist_valid_range',
+                     'body_fat_pct': 'followup_body_fat_valid_range'}
 from .serializers import ConsultationSerializer, MeasurementSerializer, ManualNoteSerializer
 from patients.models import Patient
 
@@ -93,6 +96,9 @@ def measurements(request, consultation_id):
             return Response({'non_field_errors': ['Esta consulta ya tiene una medición.']}, status=400)
         if constraint == 'followup_weight_valid_range' or 'followup_weight_valid_range' in message:
             return Response({'weight_kg': ['El peso debe estar entre 1 y 400 kg.']}, status=400)
+        for field, name in RANGE_CONSTRAINTS.items():
+            if constraint == name or name in message:
+                return Response({field: [MEASURE_RANGES[field][2]]}, status=400)
         return Response({'non_field_errors': ['No se pudo guardar la medición.']}, status=400)
     except DjangoValidationError as exc:
         return Response({'weight_kg': ['Escribe el peso con números, por ejemplo 68.5.']}, status=400)
@@ -156,8 +162,16 @@ def summary(request, patient_id):
     patient = patient_for(request.user, patient_id)
     if not patient: return Response(status=404)
     rows = Consultation.objects.filter(patient=patient).select_related('measurement')
-    weights = [str(row.measurement.weight_kg) for row in rows if hasattr(row, 'measurement')]
-    return Response({'patient': str(patient.id), 'consultations': rows.count(), 'measurements': len(weights), 'latest_weight_kg': weights[0] if weights else None})
+    measured = [row.measurement for row in rows if hasattr(row, 'measurement')]
+
+    def latest(attr):
+        # La medición más reciente que tenga ese dato (las medidas opcionales pueden faltar).
+        value = next((getattr(item, attr) for item in measured if getattr(item, attr) is not None), None)
+        return str(value) if value is not None else None
+    return Response({'patient': str(patient.id), 'consultations': rows.count(), 'measurements': len(measured),
+                     'latest_weight_kg': latest('weight_kg'), 'latest_height_cm': latest('height_cm'),
+                     'latest_bmi': latest('bmi'), 'latest_waist_cm': latest('waist_cm'),
+                     'latest_body_fat_pct': latest('body_fat_pct')})
 
 @api_view(['GET', 'POST'])
 @permission_classes([IsAuthenticated])
@@ -224,4 +238,13 @@ def evolution(request, consultation_id):
     elif now is None or before is None: state, delta = 'insufficient_data', None
     else:
         delta = now - before; state = 'increase' if delta > 0 else 'decrease' if delta < 0 else 'equal'
-    return Response({'consultation_id': str(current.id), 'status': state, 'previous_consultation_id': str(previous.id) if previous else None, 'previous_weight_kg': str(before) if before is not None else None, 'current_weight_kg': str(now) if now is not None else None, 'delta_kg': str(delta) if delta is not None else None})
+    def metric(attr):
+        def read(row):
+            return getattr(row.measurement, attr, None) if row and hasattr(row, 'measurement') else None
+        prev_value, cur_value = read(previous), read(current)
+        diff = cur_value - prev_value if prev_value is not None and cur_value is not None else None
+        return {'previous': str(prev_value) if prev_value is not None else None,
+                'current': str(cur_value) if cur_value is not None else None,
+                'delta': str(diff) if diff is not None else None}
+    return Response({'consultation_id': str(current.id), 'status': state, 'previous_consultation_id': str(previous.id) if previous else None, 'previous_weight_kg': str(before) if before is not None else None, 'current_weight_kg': str(now) if now is not None else None, 'delta_kg': str(delta) if delta is not None else None,
+                     'metrics': {attr: metric(attr) for attr in ('height_cm', 'bmi', 'waist_cm', 'body_fat_pct')}})

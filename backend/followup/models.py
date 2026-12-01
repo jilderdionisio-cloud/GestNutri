@@ -1,7 +1,7 @@
 """Single Sprint 2 schema source. The data owner generates its migration."""
 import uuid
 from pathlib import Path
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.core.exceptions import ValidationError
 from django.conf import settings
@@ -26,6 +26,45 @@ def validate_weight(value):
         raise ValidationError('El peso debe estar entre 1 y 400 kg.')
 
 
+# Rangos de las medidas opcionales: (mínimo, máximo, mensaje para la profesional).
+MEASURE_RANGES = {
+    'height_cm': (Decimal('40'), Decimal('250'), 'La talla debe estar entre 40 y 250 cm.'),
+    'waist_cm': (Decimal('30'), Decimal('250'), 'La cintura debe estar entre 30 y 250 cm.'),
+    'body_fat_pct': (Decimal('2'), Decimal('75'), 'El porcentaje de grasa debe estar entre 2 y 75 %.'),
+}
+
+
+def check_range(field, value):
+    low, high, message = MEASURE_RANGES[field]
+    if value is not None and (not value.is_finite() or not low <= value <= high):
+        raise ValidationError(message)
+
+
+def validate_height(value):
+    check_range('height_cm', value)
+
+
+def validate_waist(value):
+    check_range('waist_cm', value)
+
+
+def validate_body_fat(value):
+    check_range('body_fat_pct', value)
+
+
+def optional_range(field):
+    low, high, _ = MEASURE_RANGES[field]
+    return models.Q(**{f'{field}__isnull': True}) | models.Q(**{f'{field}__gte': low, f'{field}__lte': high})
+
+
+def body_mass_index(weight_kg, height_cm):
+    """IMC = peso (kg) / talla (m)², redondeado a 1 decimal. None si falta un dato."""
+    if weight_kg is None or height_cm is None or height_cm <= 0:
+        return None
+    meters = Decimal(height_cm) / Decimal('100')
+    return (Decimal(weight_kg) / (meters * meters)).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP)
+
+
 class Consultation(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     patient = models.ForeignKey('patients.Patient', on_delete=models.PROTECT,
@@ -44,14 +83,29 @@ class Measurement(models.Model):
                                        related_name='measurement')
     weight_kg = WeightField(max_digits=6, decimal_places=2,
                                     validators=[validate_weight])
+    height_cm = models.DecimalField(max_digits=4, decimal_places=1, null=True, blank=True,
+                                    validators=[validate_height])
+    waist_cm = models.DecimalField(max_digits=4, decimal_places=1, null=True, blank=True,
+                                   validators=[validate_waist])
+    body_fat_pct = models.DecimalField(max_digits=3, decimal_places=1, null=True, blank=True,
+                                       validators=[validate_body_fat])
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ['created_at', 'id']
-        constraints = [models.CheckConstraint(
-            condition=models.Q(weight_kg__gte=Decimal('1'), weight_kg__lte=Decimal('400')),
-            name='followup_weight_valid_range')]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(weight_kg__gte=Decimal('1'), weight_kg__lte=Decimal('400')),
+                name='followup_weight_valid_range'),
+            models.CheckConstraint(condition=optional_range('height_cm'), name='followup_height_valid_range'),
+            models.CheckConstraint(condition=optional_range('waist_cm'), name='followup_waist_valid_range'),
+            models.CheckConstraint(condition=optional_range('body_fat_pct'), name='followup_body_fat_valid_range'),
+        ]
+
+    @property
+    def bmi(self):
+        return body_mass_index(self.weight_kg, self.height_cm)
 
 
 class ManualNote(models.Model):
