@@ -17,6 +17,13 @@ from .serializers import ConsultationSerializer, MeasurementSerializer, ManualNo
 from patients.models import Patient
 
 
+class ConsultationWithMeasurementSerializer(ConsultationSerializer):
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data['measurement'] = MeasurementSerializer(instance.measurement).data if hasattr(instance, 'measurement') else None
+        return data
+
+
 def patient_for(user, patient_id):
     return Patient.objects.filter(id=patient_id, owner=user).first()
 
@@ -64,7 +71,9 @@ def consultations(request, patient_id):
     if not patient: return Response(status=status.HTTP_404_NOT_FOUND)
     if request.method == 'POST' and not json_only(request): return Response(status=415)
     if request.method == 'GET':
-        return paged(request, Consultation.objects.filter(patient=patient), ConsultationSerializer)
+        # Incluye la medición de cada consulta (H-17): la tabla de Consultas la muestra igual que Historial.
+        return paged(request, Consultation.objects.filter(patient=patient).select_related('measurement'),
+                     ConsultationWithMeasurementSerializer)
     serializer = ConsultationSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     try:

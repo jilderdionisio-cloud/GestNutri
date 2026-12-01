@@ -79,3 +79,14 @@ test('registra talla, cintura y grasa, calcula el IMC y compara la evolución', 
   await expect(metrics.getByRole('row', { name: /IMC/ })).toContainText('-0.7');
   await page.screenshot({ path: 'test-results/medidas-evolucion.png', fullPage: true });
 });
+
+test('H-17: la tabla de Consultas muestra la medición registrada', async ({ page }) => {
+  await login(page);
+  await page.getByPlaceholder('Nombre, teléfono o correo').fill(patient.email);
+  await page.getByRole('button', { name: `Ver expediente de ${patient.first_name} ${patient.last_name}` }).click();
+  await page.getByRole('button', { name: 'Abrir seguimiento nutricional' }).click();
+  await page.getByRole('button', { name: 'Consultas', exact: true }).click();
+  const row = page.locator('.history-table tbody tr').filter({ hasText: '01 nov 2026' });
+  await expect(row).toContainText('70 kg');
+  await expect(row).toContainText('Medición disponible');
+});
