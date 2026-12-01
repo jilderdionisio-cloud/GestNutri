@@ -13,7 +13,7 @@ from .models import MEASURE_RANGES, AuditEvent, Consultation, Document, Measurem
 
 RANGE_CONSTRAINTS = {'height_cm': 'followup_height_valid_range', 'waist_cm': 'followup_waist_valid_range',
                      'body_fat_pct': 'followup_body_fat_valid_range'}
-from .serializers import ConsultationSerializer, MeasurementSerializer, ManualNoteSerializer
+from .serializers import ConsultationSerializer, MeasurementSerializer, ManualNoteSerializer, PatientMeasurementSerializer
 from patients.models import Patient
 
 
@@ -153,11 +153,44 @@ def consultation_detail(request, consultation_id):
     item = consultation_for(request.user, consultation_id)
     return Response(ConsultationSerializer(item).data) if item else Response(status=404)
 
-@api_view(['GET'])
+def range_error_response(exc):
+    cause = getattr(exc, '__cause__', None)
+    constraint = getattr(getattr(cause, 'diag', None), 'constraint_name', '') or ''
+    message = str(cause or exc).lower()
+    if constraint == 'followup_weight_valid_range' or 'followup_weight_valid_range' in message:
+        return Response({'weight_kg': ['El peso debe estar entre 1 y 400 kg.']}, status=400)
+    for field, name in RANGE_CONSTRAINTS.items():
+        if constraint == name or name in message:
+            return Response({field: [MEASURE_RANGES[field][2]]}, status=400)
+    return Response({'non_field_errors': ['No se pudo guardar la medición.']}, status=400)
+
+
+@api_view(['GET', 'PATCH'])
 @permission_classes([IsAuthenticated])
 def measurement_detail(request, measurement_id):
     item = Measurement.objects.select_related('consultation__patient').filter(id=measurement_id, consultation__patient__owner=request.user).first()
-    return Response(MeasurementSerializer(item).data) if item else Response(status=404)
+    if not item: return Response(status=404)
+    if request.method == 'GET': return Response(PatientMeasurementSerializer(item).data)
+    if not json_only(request): return Response(status=415)
+    serializer = PatientMeasurementSerializer(item, data=request.data, partial=True)
+    serializer.is_valid(raise_exception=True)
+    try:
+        with transaction.atomic(): item = serializer.save()
+    except IntegrityError as exc:
+        return range_error_response(exc)
+    audit(request, item.consultation.patient, 'measurement.update')
+    return Response(PatientMeasurementSerializer(item).data)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def patient_measurements(request, patient_id):
+    """Todas las mediciones del paciente, de la consulta más reciente a la más antigua."""
+    patient = patient_for(request.user, patient_id)
+    if not patient: return Response(status=404)
+    rows = (Measurement.objects.filter(consultation__patient=patient).select_related('consultation')
+            .order_by('-consultation__occurred_at', '-consultation__created_at', '-id'))
+    return paged(request, rows, PatientMeasurementSerializer)
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
