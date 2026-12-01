@@ -1,0 +1,42 @@
+databases:
+  - name: gestnutri-db
+    plan: free
+    databaseName: gestnutri
+    user: gestnutri
+
+services:
+  - type: web
+    name: gestnutri
+    runtime: python
+    plan: free
+    buildCommand: ./render-build.sh
+    startCommand: cd backend && gunicorn config.wsgi:application --bind 0.0.0.0:$PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.5"
+      - key: NODE_VERSION
+        value: "22.22.2"
+      - key: DJANGO_DEBUG
+        value: "false"
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: DJANGO_ALLOWED_HOSTS
+        value: localhost
+      - key: VITE_DATA_MODE
+        value: api
+      - key: DJANGO_SUPERUSER_USERNAME
+        sync: false
+      - key: DJANGO_SUPERUSER_EMAIL
+        sync: false
+      - key: DJANGO_SUPERUSER_PASSWORD
+        sync: false
+      - key: POSTGRES_HOST
+        fromDatabase: { name: gestnutri-db, property: host }
+      - key: POSTGRES_PORT
+        fromDatabase: { name: gestnutri-db, property: port }
+      - key: POSTGRES_DB
+        fromDatabase: { name: gestnutri-db, property: database }
+      - key: POSTGRES_USER
+        fromDatabase: { name: gestnutri-db, property: user }
+      - key: POSTGRES_PASSWORD
+        fromDatabase: { name: gestnutri-db, property: password }
