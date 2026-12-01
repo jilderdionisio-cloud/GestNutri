@@ -41,7 +41,7 @@ class FollowupModelContractTests(SimpleTestCase):
 
     def test_cardinality_protection_and_ownership(self):
         for model, relation in ((Consultation, 'patient'), (Measurement, 'consultation'),
-                                (ManualNote, 'consultation')):
+                                (ManualNote, 'patient'), (ManualNote, 'consultation')):
             self.assertIs(model._meta.get_field(relation).remote_field.on_delete, PROTECT)
             self.assertNotIn('owner', [field.name for field in model._meta.fields])
         self.assertTrue(Measurement._meta.get_field('consultation').unique)

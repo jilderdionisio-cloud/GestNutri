@@ -10,12 +10,14 @@ async function login(page) {
   await page.getByLabel('Usuario').fill(owner.username);
   await page.getByLabel('Contraseña').fill(owner.password);
   await page.getByRole('button', { name: 'Iniciar sesión' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Comenzar' }).click();
   await expect(page.getByRole('heading', { name: 'Pacientes', exact: true })).toBeVisible();
 }
 
 async function createConsultation(page, patientId, date) {
   const created = page.waitForResponse(response => response.url().includes(`/api/v1/patients/${patientId}/consultations/`) && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Consultas', exact: true }).click();
+  await page.getByRole('button', { name: 'Registrar consulta' }).click();
   await page.getByLabel('Fecha y hora de la consulta').fill(date);
   await page.getByRole('button', { name: 'Guardar consulta' }).click();
   const response = await created;

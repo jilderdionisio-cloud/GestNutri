@@ -98,8 +98,8 @@ class ManualNoteSerializer(serializers.ModelSerializer):
         return super().to_internal_value(data)
     class Meta:
         model = ManualNote
-        fields = ['id', 'consultation', 'kind', 'text', 'created_at', 'updated_at']
-        read_only_fields = ['id', 'consultation', 'created_at', 'updated_at']
+        fields = ['id', 'patient', 'consultation', 'kind', 'text', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'patient', 'consultation', 'created_at', 'updated_at']
 
     def validate_text(self, value):
         value = value.strip()

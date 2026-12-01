@@ -7,6 +7,7 @@ async function login(page) {
   await page.getByLabel('Usuario').fill(owner.username);
   await page.getByLabel('Contraseña').fill(owner.password);
   await page.getByRole('button', { name: 'Iniciar sesión' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Comenzar' }).click();
   await expect(page.getByRole('heading', { name: 'Pacientes', exact: true })).toBeVisible();
 }
 
@@ -63,6 +64,7 @@ test('formulario S2 muestra en pantalla la validación real del servidor', async
   await page.getByRole('button', { name: 'Guardar paciente' }).click();
   await page.getByRole('button', { name: 'Abrir seguimiento nutricional' }).click();
   await page.getByRole('button', { name: 'Consultas' }).click();
+  await page.getByRole('button', { name: 'Registrar consulta' }).click();
   await page.getByLabel('Fecha y hora de la consulta').fill('2026-10-01T10:00');
   const consultationCreated = page.waitForResponse(response => response.url().includes('/consultations/') && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Guardar consulta' }).click();

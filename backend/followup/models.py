@@ -115,8 +115,10 @@ class ManualNote(models.Model):
         RESTRICTION = 'restriction', 'Restricción'
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    # Las notas son del paciente (gustos, preferencias, restricciones), no de una consulta concreta.
+    patient = models.ForeignKey('patients.Patient', on_delete=models.PROTECT, related_name='notes')
     consultation = models.ForeignKey(Consultation, on_delete=models.PROTECT,
-                                     related_name='notes')
+                                     related_name='notes', null=True, blank=True)
     kind = models.CharField(max_length=11, choices=Kind.choices)
     text = models.TextField(validators=[MaxLengthValidator(2000), RegexValidator(r'\S')])
     created_at = models.DateTimeField(auto_now_add=True)
@@ -137,6 +139,8 @@ class ManualNote(models.Model):
         super().clean()
         if isinstance(self.text, str):
             self.text = self.text.strip()
+        if self.consultation_id and self.consultation.patient_id != self.patient_id:
+            raise ValidationError('La consulta debe pertenecer al paciente de la nota.')
 def document_upload_path(instance, filename):
     return f'private-documents/{instance.patient_id}/{uuid.uuid4()}{Path(filename).suffix.lower()}'
 
@@ -146,7 +150,14 @@ class Document(models.Model):
     patient = models.ForeignKey('patients.Patient', on_delete=models.PROTECT, related_name='documents')
     consultation = models.ForeignKey(Consultation, on_delete=models.PROTECT, related_name='documents',
                                      null=True, blank=True)
+    class Category(models.TextChoices):
+        BLOOD_TEST = 'blood_test', 'Análisis de sangre'
+        CLINICAL_DATA = 'clinical_data', 'Datos clínicos'
+        OTHER = 'other', 'Otro'
+
     file = models.FileField(upload_to=document_upload_path)
+    category = models.CharField(max_length=32, choices=Category.choices, default=Category.OTHER)
+    title = models.CharField(max_length=120, blank=True, default='')
     original_name = models.CharField(max_length=255)
     content_type = models.CharField(max_length=64)
     size_bytes = models.PositiveIntegerField()
@@ -156,6 +167,8 @@ class Document(models.Model):
         super().clean()
         if self.consultation_id and self.consultation.patient_id != self.patient_id:
             raise ValidationError('La consulta debe pertenecer al paciente del documento.')
+        if self.category == self.Category.OTHER and not self.title.strip():
+            raise ValidationError({'title': 'Escribe el nombre del documento.'})
         if self.content_type not in {'application/pdf', 'image/jpeg', 'image/png'}:
             raise ValidationError('Tipo de archivo no permitido.')
         if self.size_bytes > 10 * 1024 * 1024:

@@ -35,7 +35,8 @@ class FollowupPersistenceTests(TestCase):
             with self.subTest(weight=weight), self.assertRaises((DataError, IntegrityError)), transaction.atomic():
                 Measurement.objects.create(consultation=self.consultation(), weight_kg=weight)
         with self.assertRaises(IntegrityError), transaction.atomic():
-            ManualNote.objects.create(consultation=self.consultation(), kind='note', text='   ')
+            consultation = self.consultation()
+            ManualNote.objects.create(patient=consultation.patient, consultation=consultation, kind='note', text='   ')
         self.consultation()
         with self.assertRaises(ProtectedError):
             self.patient.delete()

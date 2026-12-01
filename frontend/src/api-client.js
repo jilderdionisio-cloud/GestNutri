@@ -36,15 +36,17 @@ export function createApiClient(fetcher = fetch) {
     },
     followup(patientId, section, page = 1) { return api(`patients/${encodeURIComponent(patientId)}/${section}/?${new URLSearchParams({ page: String(page) })}`); },
     measurements(consultationId, page = 1) { return api(`consultations/${encodeURIComponent(consultationId)}/measurements/?${new URLSearchParams({ page: String(page) })}`); },
-    notes(consultationId, page = 1) { return api(`consultations/${encodeURIComponent(consultationId)}/notes/?${new URLSearchParams({ page: String(page) })}`); },
+    notes(patientId, page = 1) { return api(`patients/${encodeURIComponent(patientId)}/notes/?${new URLSearchParams({ page: String(page) })}`); },
     createConsultation(patientId, occurred_at) { return api(`patients/${encodeURIComponent(patientId)}/consultations/`, { method: 'POST', body: { occurred_at } }); },
     createMeasurement(consultationId, values) { const body = typeof values === 'object' && values !== null ? values : { weight_kg: values }; return api(`consultations/${encodeURIComponent(consultationId)}/measurements/`, { method: 'POST', body }); },
     updateMeasurement(measurementId, values) { return api(`measurements/${encodeURIComponent(measurementId)}/`, { method: 'PATCH', body: values }); },
-    createNote(consultationId, kind, text) { return api(`consultations/${encodeURIComponent(consultationId)}/notes/`, { method: 'POST', body: { kind, text } }); },
+    createNote(patientId, kind, text) { return api(`patients/${encodeURIComponent(patientId)}/notes/`, { method: 'POST', body: { kind, text } }); },
     evolution(consultationId) { return api(`consultations/${encodeURIComponent(consultationId)}/evolution/`); },
-    uploadDocument(patientId, file, consultation) {
-      return fetcher(`/api/v1/patients/${encodeURIComponent(patientId)}/documents/`, { method: 'POST', credentials: 'include', headers: { 'X-CSRFToken': csrfToken }, body: (() => { const form = new FormData(); form.append('file', file); if (consultation) form.append('consultation', consultation); return form; })() }).then(async response => { const data = await response.json().catch(() => null); if (!response.ok) throw Object.assign(new Error(data?.detail || 'No se pudo cargar el documento.'), { status: response.status, data }); return data; });
+    uploadDocument(patientId, file, options) {
+      const extra = typeof options === 'string' ? { consultation: options } : options || {};
+      return fetcher(`/api/v1/patients/${encodeURIComponent(patientId)}/documents/`, { method: 'POST', credentials: 'include', headers: { 'X-CSRFToken': csrfToken }, body: (() => { const form = new FormData(); form.append('file', file); ['consultation', 'category', 'title'].forEach(key => { if (extra[key]) form.append(key, extra[key]); }); return form; })() }).then(async response => { const data = await response.json().catch(() => null); if (!response.ok) throw Object.assign(new Error(data?.detail || 'No se pudo cargar el documento.'), { status: response.status, data }); return data; });
     },
     documentDownload(id) { return `/api/v1/documents/${encodeURIComponent(id)}/download/`; },
+    async documentBlob(id) { const response = await fetcher(`/api/v1/documents/${encodeURIComponent(id)}/download/`, { credentials: 'include' }); if (!response.ok) throw Object.assign(new Error('No se pudo abrir el documento.'), { status: response.status }); return response.blob(); },
   };
 }

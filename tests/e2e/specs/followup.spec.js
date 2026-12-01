@@ -15,6 +15,7 @@ async function login(page, credentials) {
   await page.getByLabel('Usuario').fill(credentials.username);
   await page.getByLabel('Contraseña').fill(credentials.password);
   await page.getByRole('button', { name: 'Iniciar sesión' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Comenzar' }).click();
   await expect(page.getByRole('heading', { name: 'Pacientes', exact: true })).toBeVisible();
 }
 
@@ -50,6 +51,7 @@ test('recorrido API real y aislamiento entre dos propietarios', async ({ page })
   await page.getByRole('button', { name: 'Consultas' }).click();
   const consultationCreated = page.waitForResponse(response =>
     response.url().includes(`/api/v1/patients/${savedPatient.id}/consultations/`) && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Registrar consulta' }).click();
   await page.getByLabel('Fecha y hora de la consulta').fill('2026-10-01T10:00');
   await page.locator('form').filter({ has: page.getByLabel('Fecha y hora de la consulta') }).getByRole('button', { name: 'Guardar consulta' }).click();
   const consultationResponse = await consultationCreated;
@@ -69,9 +71,9 @@ test('recorrido API real y aislamiento entre dos propietarios', async ({ page })
   expect((await measurementCreated).status()).toBe(201);
 
   await page.getByRole('button', { name: 'Notas manuales' }).click();
-  await page.getByLabel('Consulta').selectOption(consultation.id);
   const noteCreated = page.waitForResponse(response =>
-    response.url().includes(`/api/v1/consultations/${consultation.id}/notes/`) && response.request().method() === 'POST');
+    response.url().includes('/notes/') && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Nueva nota' }).click();
   await page.getByLabel('Texto').fill('Nota E2E sintética sin interpretación clínica.');
   await page.locator('form').filter({ has: page.getByLabel('Texto') }).getByRole('button', { name: 'Guardar nota' }).click();
   expect((await noteCreated).status()).toBe(201);
@@ -86,7 +88,8 @@ test('recorrido API real y aislamiento entre dos propietarios', async ({ page })
   await expect(page.getByRole('article').filter({ hasText: 'Última consulta' }).getByText('70 kg')).toBeVisible();
 
   await page.getByRole('button', { name: 'Documentos' }).click();
-  await page.getByLabel('Consulta').selectOption(consultation.id);
+  await page.getByRole('button', { name: 'Subir documento' }).click();
+  await page.getByLabel('Tipo de documento').selectOption('blood_test');
   await page.getByLabel('Archivo privado').setInputFiles({
     name: 'qa-e2e.pdf',
     mimeType: 'application/pdf',
