@@ -238,3 +238,79 @@ class FollowupApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['status'], 'invalid_data')
         self.assertIsNone(response.data['delta_kg'])
+
+
+class AnthropometricMeasurementTests(TestCase):
+    """Talla, IMC calculado, cintura y porcentaje de grasa (todos opcionales salvo el peso)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.owner = get_user_model().objects.create_user(username='medidas')
+        cls.patient = Patient.objects.create(owner=cls.owner, first_name='Paciente', last_name='Ficticio', phone='+12025550125')
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(self.owner)
+
+    def consultation(self, days=1):
+        response = self.client.post(f'/api/v1/patients/{self.patient.id}/consultations/',
+                                    {'occurred_at': (timezone.now() - timedelta(days=days)).isoformat()}, format='json')
+        self.assertEqual(response.status_code, 201)
+        return response.json()['id']
+
+    def measure(self, consultation_id, **values):
+        return self.client.post(f'/api/v1/consultations/{consultation_id}/measurements/', values, format='json')
+
+    def test_all_measures_are_saved_and_bmi_is_calculated(self):
+        response = self.measure(self.consultation(), weight_kg='70.00', height_cm='175.0', waist_cm='82.5', body_fat_pct='21.4')
+        self.assertEqual(response.status_code, 201, response.content)
+        data = response.json()
+        self.assertEqual((data['height_cm'], data['waist_cm'], data['body_fat_pct']), ('175.0', '82.5', '21.4'))
+        self.assertEqual(data['bmi'], '22.9')  # 70 / 1.75² = 22.857…
+
+    def test_only_weight_is_still_valid_and_bmi_is_null(self):
+        response = self.measure(self.consultation(), weight_kg='68.50')
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual((response.json()['height_cm'], response.json()['bmi']), (None, None))
+
+    def test_empty_strings_count_as_not_measured(self):
+        response = self.measure(self.consultation(), weight_kg='68.50', height_cm='', waist_cm='', body_fat_pct='')
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertIsNone(response.json()['waist_cm'])
+
+    def test_out_of_range_values_are_rejected_with_clear_messages(self):
+        consultation = self.consultation()
+        cases = {
+            'height_cm': ('300', 'La talla debe estar entre 40 y 250 cm.'),
+            'waist_cm': ('10', 'La cintura debe estar entre 30 y 250 cm.'),
+            'body_fat_pct': ('90', 'El porcentaje de grasa debe estar entre 2 y 75 %.'),
+        }
+        for field, (value, message) in cases.items():
+            with self.subTest(field=field):
+                response = self.measure(consultation, weight_kg='70.00', **{field: value})
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()[field], [message])
+
+    def test_non_numeric_values_are_rejected(self):
+        response = self.measure(self.consultation(), weight_kg='70.00', height_cm='1,75 m', waist_cm=80)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(set(response.json()), {'height_cm', 'waist_cm'})
+
+    def test_database_rejects_out_of_range_values(self):
+        from .models import Consultation, Measurement
+        consultation = Consultation.objects.get(id=self.consultation())
+        with self.assertRaises(IntegrityError):
+            Measurement.objects.create(consultation=consultation, weight_kg=Decimal('70'), body_fat_pct=Decimal('80'))
+
+    def test_summary_and_evolution_include_new_measures(self):
+        first, second = self.consultation(days=3), self.consultation(days=1)
+        self.measure(first, weight_kg='72.00', height_cm='170.0', waist_cm='90.0', body_fat_pct='28.0')
+        self.measure(second, weight_kg='70.00', waist_cm='87.5')
+        summary = self.client.get(f'/api/v1/patients/{self.patient.id}/summary/').json()
+        self.assertEqual(summary['latest_weight_kg'], '70.00')
+        self.assertEqual(summary['latest_waist_cm'], '87.5')
+        # La talla y la grasa se toman de la última medición que las tenga.
+        self.assertEqual((summary['latest_height_cm'], summary['latest_body_fat_pct'], summary['latest_bmi']), ('170.0', '28.0', '24.9'))
+        metrics = self.client.get(f'/api/v1/consultations/{second}/evolution/').json()['metrics']
+        self.assertEqual(metrics['waist_cm'], {'previous': '90.0', 'current': '87.5', 'delta': '-2.5'})
+        self.assertEqual(metrics['bmi'], {'previous': '24.9', 'current': None, 'delta': None})
