@@ -314,3 +314,18 @@ class AnthropometricMeasurementTests(TestCase):
         metrics = self.client.get(f'/api/v1/consultations/{second}/evolution/').json()['metrics']
         self.assertEqual(metrics['waist_cm'], {'previous': '90.0', 'current': '87.5', 'delta': '-2.5'})
         self.assertEqual(metrics['bmi'], {'previous': '24.9', 'current': None, 'delta': None})
+
+
+class ConsultationListIncludesMeasurementTests(TestCase):
+    """H-17: la lista de consultas debe traer la medición para no mostrar «Sin medición» por error."""
+
+    def test_consultations_list_includes_measurement_or_null(self):
+        owner = get_user_model().objects.create_user(username='h17')
+        patient = Patient.objects.create(owner=owner, first_name='H17', last_name='Ficticio', phone='+12025550126')
+        client = APIClient(); client.force_authenticate(owner)
+        ids = [client.post(f'/api/v1/patients/{patient.id}/consultations/', {'occurred_at': (timezone.now() - timedelta(days=days)).isoformat()}, format='json').json()['id'] for days in (2, 1)]
+        client.post(f'/api/v1/consultations/{ids[0]}/measurements/', {'weight_kg': '68.50', 'height_cm': '165.0'}, format='json')
+        rows = {row['id']: row for row in client.get(f'/api/v1/patients/{patient.id}/consultations/').json()['results']}
+        self.assertEqual(rows[ids[0]]['measurement']['weight_kg'], '68.50')
+        self.assertEqual(rows[ids[0]]['measurement']['bmi'], '25.2')
+        self.assertIsNone(rows[ids[1]]['measurement'])
