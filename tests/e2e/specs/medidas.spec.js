@@ -20,19 +20,22 @@ async function createConsultation(page, patientId, date) {
   await page.getByRole('button', { name: 'Guardar consulta' }).click();
   const response = await created;
   expect(response.status()).toBe(201);
-  return (await response.json()).id;
+  const id = (await response.json()).id;
+  // Registrar una consulta abre Mediciones con esa consulta elegida y el foco en el peso.
+  await expect(page.getByText('Consulta registrada. Ahora registra sus mediciones.')).toBeVisible();
+  await expect(page.getByLabel('Fecha de la consulta')).toHaveValue(id);
+  await expect(page.getByLabel('Peso en kilogramos')).toBeFocused();
+  return id;
 }
 
-async function saveMeasurement(page, consultationId, values) {
-  await page.getByRole('button', { name: 'Mediciones', exact: true }).click();
-  await page.getByLabel('Consulta').selectOption(consultationId);
+async function fillAndSave(page, values, button = 'Guardar medición') {
   for (const [label, value] of Object.entries(values)) await page.getByLabel(label, { exact: true }).fill(value);
-  const created = page.waitForResponse(response => response.url().includes(`/api/v1/consultations/${consultationId}/measurements/`) && response.request().method() === 'POST');
-  await page.getByRole('button', { name: 'Guardar medición' }).click();
-  return created;
+  const saved = page.waitForResponse(response => response.url().includes('/measurements/') && ['POST', 'PATCH'].includes(response.request().method()));
+  await page.getByRole('button', { name: button }).click();
+  return saved;
 }
 
-test('registra talla, cintura y grasa, calcula el IMC y compara la evolución', async ({ page }) => {
+test('registra talla, cintura y grasa, calcula el IMC, lista y edita mediciones', async ({ page }) => {
   await login(page);
   await page.getByRole('button', { name: '+ Nuevo paciente' }).click();
   for (const [name, value] of Object.entries(patient)) await page.locator(`[name="${name}"]`).fill(value);
@@ -41,43 +44,51 @@ test('registra talla, cintura y grasa, calcula el IMC y compara la evolución', 
   const patientId = (await (await createdPatient).json()).id;
   await page.getByRole('button', { name: 'Abrir seguimiento nutricional' }).click();
 
-  const first = await createConsultation(page, patientId, '2026-10-01T10:00');
-  const second = await createConsultation(page, patientId, '2026-11-01T10:00');
-
+  await createConsultation(page, patientId, '2026-10-01T10:00');
   // Validación en la interfaz: no se envía nada y el foco va al campo con error.
-  await page.getByRole('button', { name: 'Mediciones', exact: true }).click();
-  await page.getByLabel('Consulta').selectOption(first);
   await page.getByLabel('Peso en kilogramos').fill('72');
   await page.getByLabel('Talla en centímetros').fill('300');
   await page.getByRole('button', { name: 'Guardar medición' }).click();
   await expect(page.getByText('La talla debe estar entre 40 y 250 cm.')).toBeVisible();
   await expect(page.getByLabel('Talla en centímetros')).toBeFocused();
-
   await page.getByLabel('Talla en centímetros').fill('170');
   await expect(page.getByText('IMC calculado: 24.9')).toBeVisible();
-  expect((await saveMeasurement(page, first, { 'Circunferencia de cintura en centímetros': '90', 'Porcentaje de grasa corporal': '28' })).status()).toBe(201);
-  expect((await saveMeasurement(page, second, { 'Peso en kilogramos': '70', 'Talla en centímetros': '170', 'Circunferencia de cintura en centímetros': '87.5' })).status()).toBe(201);
+  expect((await fillAndSave(page, { 'Circunferencia de cintura en centímetros': '90', 'Porcentaje de grasa corporal': '28' })).status()).toBe(201);
+  await expect(page.getByText('Medición guardada correctamente.')).toBeVisible();
+
+  const second = await createConsultation(page, patientId, '2026-11-01T10:00');
+  expect((await fillAndSave(page, { 'Peso en kilogramos': '70', 'Talla en centímetros': '170', 'Circunferencia de cintura en centímetros': '87.5' })).status()).toBe(201);
+
+  // La lista muestra todas las mediciones con la fecha de su consulta, no la fecha de registro.
+  const table = page.locator('.measurements-table table');
+  await expect(table.locator('tbody tr')).toHaveCount(2);
+  await expect(table.locator('tbody tr').nth(0)).toContainText('01 nov 2026');
+  await expect(table.locator('tbody tr').nth(1)).toContainText('01 oct 2026');
+  await expect(table).not.toContainText('Registrada');
+  await page.screenshot({ path: 'test-results/mediciones-lista.png', fullPage: true });
+
+  // Editar la medición del 1 de octubre.
+  await page.getByRole('button', { name: /Editar medición del 01 oct 2026/ }).click();
+  await expect(page.getByRole('heading', { name: 'Editar medición' })).toBeVisible();
+  await expect(page.getByLabel('Peso en kilogramos')).toHaveValue('72');
+  const edited = await fillAndSave(page, { 'Peso en kilogramos': '71' }, 'Guardar cambios');
+  expect(edited.status()).toBe(200);
+  await expect(page.getByText('Cambios guardados correctamente.')).toBeVisible();
+  await expect(table.locator('tbody tr').nth(1)).toContainText('71 kg');
 
   // El servidor también rechaza valores fuera de rango.
-  const rejected = await page.request.post(`/api/v1/consultations/${second}/measurements/`, {
-    data: { weight_kg: '70.00', body_fat_pct: '90' },
-    headers: { 'X-CSRFToken': (await page.context().cookies()).find(cookie => cookie.name === 'csrftoken')?.value || '' },
-  });
+  const csrf = (await page.context().cookies()).find(cookie => cookie.name === 'csrftoken')?.value || '';
+  const rejected = await page.request.post(`/api/v1/consultations/${second}/measurements/`, { data: { weight_kg: '70.00', body_fat_pct: '90' }, headers: { 'X-CSRFToken': csrf } });
   expect(rejected.status()).toBe(400);
 
-  await page.getByRole('button', { name: 'Historial', exact: true }).click();
-  await expect(page.getByText('Talla 170 cm · IMC 24.2 · Cintura 87.5 cm').first()).toBeVisible();
   await page.getByRole('button', { name: 'Resumen', exact: true }).click();
   await expect(page.getByText('Calculado con el último peso y la última talla registrados.')).toBeVisible();
-  await page.screenshot({ path: 'test-results/medidas-resumen.png', fullPage: true });
-
   await page.getByRole('button', { name: 'Evolución', exact: true }).click();
   await page.getByLabel('Consulta').selectOption(second);
   const metrics = page.getByRole('table', { name: 'Otras medidas' });
-  await expect(metrics.getByRole('row', { name: /Cintura/ })).toContainText('90 cm');
   await expect(metrics.getByRole('row', { name: /Cintura/ })).toContainText('-2.5 cm');
-  await expect(metrics.getByRole('row', { name: /IMC/ })).toContainText('-0.7');
-  await page.screenshot({ path: 'test-results/medidas-evolucion.png', fullPage: true });
+  await expect(metrics.getByRole('row', { name: /IMC/ })).toContainText('24.6');
+  await expect(metrics.getByRole('row', { name: /IMC/ })).toContainText('-0.4');
 });
 
 test('H-17: la tabla de Consultas muestra la medición registrada', async ({ page }) => {

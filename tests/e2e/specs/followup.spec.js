@@ -60,7 +60,8 @@ test('recorrido API real y aislamiento entre dos propietarios', async ({ page })
   await returnToFollowupAfterReload(page);
 
   await page.getByRole('button', { name: 'Mediciones' }).click();
-  await page.getByLabel('Consulta').selectOption(consultation.id);
+  await page.getByRole('button', { name: 'Añadir nueva medición' }).click();
+  await page.getByLabel('Fecha de la consulta').selectOption(consultation.id);
   const measurementCreated = page.waitForResponse(response =>
     response.url().includes(`/api/v1/consultations/${consultation.id}/measurements/`) && response.request().method() === 'POST');
   await page.getByLabel('Peso en kilogramos').fill('70.00');

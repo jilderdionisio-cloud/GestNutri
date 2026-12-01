@@ -64,20 +64,20 @@ test('formulario S2 muestra en pantalla la validación real del servidor', async
   await page.getByRole('button', { name: 'Abrir seguimiento nutricional' }).click();
   await page.getByRole('button', { name: 'Consultas' }).click();
   await page.getByLabel('Fecha y hora de la consulta').fill('2026-10-01T10:00');
+  const consultationCreated = page.waitForResponse(response => response.url().includes('/consultations/') && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Guardar consulta' }).click();
-  await expect(page.getByRole('button', { name: 'Mediciones' })).toBeVisible();
-  await page.getByRole('button', { name: 'Mediciones' }).click();
-  await page.getByLabel('Consulta').selectOption({ index: 0 });
+  const consultationId = (await (await consultationCreated).json()).id;
+  // Al registrar la consulta se abre Mediciones con esa consulta elegida.
+  await expect(page.getByText('Consulta registrada. Ahora registra sus mediciones.')).toBeVisible();
+  await expect(page.getByLabel('Fecha de la consulta')).toHaveValue(consultationId);
   await page.getByLabel('Peso en kilogramos').fill('70');
   await page.getByRole('button', { name: 'Guardar medición' }).click();
-  await expect(page.getByRole('button', { name: 'Mediciones' })).toBeVisible();
-  await page.getByRole('button', { name: 'Mediciones' }).click();
-  await page.getByLabel('Consulta').selectOption({ index: 0 });
-  // H-07: la interfaz previene la segunda medición antes de enviarla.
-  await expect(page.getByText('Esta consulta ya tiene una medición.')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Guardar medición' })).toBeDisabled();
+  await expect(page.getByText('Medición guardada correctamente.')).toBeVisible();
+  // H-07: la interfaz no ofrece una segunda medición para la misma consulta.
+  await page.getByRole('button', { name: 'Añadir nueva medición' }).click();
+  await expect(page.getByText('Todas las consultas ya tienen medición. Registra una nueva consulta para añadir otra medición.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Guardar medición' })).toHaveCount(0);
   // F-2: el servidor sigue rechazando el duplicado con el mensaje del contrato.
-  const consultationId = await page.getByLabel('Consulta').inputValue();
   const { csrfToken } = await (await page.request.get('/api/v1/auth/csrf/')).json();
   const duplicate = await page.request.post(`/api/v1/consultations/${consultationId}/measurements/`, {
     headers: { 'X-CSRFToken': csrfToken },

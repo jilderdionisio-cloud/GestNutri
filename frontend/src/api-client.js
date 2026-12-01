@@ -39,6 +39,7 @@ export function createApiClient(fetcher = fetch) {
     notes(consultationId, page = 1) { return api(`consultations/${encodeURIComponent(consultationId)}/notes/?${new URLSearchParams({ page: String(page) })}`); },
     createConsultation(patientId, occurred_at) { return api(`patients/${encodeURIComponent(patientId)}/consultations/`, { method: 'POST', body: { occurred_at } }); },
     createMeasurement(consultationId, values) { const body = typeof values === 'object' && values !== null ? values : { weight_kg: values }; return api(`consultations/${encodeURIComponent(consultationId)}/measurements/`, { method: 'POST', body }); },
+    updateMeasurement(measurementId, values) { return api(`measurements/${encodeURIComponent(measurementId)}/`, { method: 'PATCH', body: values }); },
     createNote(consultationId, kind, text) { return api(`consultations/${encodeURIComponent(consultationId)}/notes/`, { method: 'POST', body: { kind, text } }); },
     evolution(consultationId) { return api(`consultations/${encodeURIComponent(consultationId)}/evolution/`); },
     uploadDocument(patientId, file, consultation) {
